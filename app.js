@@ -3074,9 +3074,35 @@
   }
 
   /* ================= INIT ================= */
+  async function scheduleAutoCoverFetch() {
+    const mangaToFetch = library.filter(manga => {
+      return manga.volumes.some(v => isVolumeCoverMissing(v, manga));
+    });
+
+    if (mangaToFetch.length === 0) return;
+
+    for (const manga of mangaToFetch) {
+      if (activeCoverFetches.has(manga.id)) continue;
+
+      const runFetch = async () => {
+        await fetchVolumeCoversForManga(manga, { silent: true });
+      };
+
+      if ('requestIdleCallback' in window) {
+        window.requestIdleCallback(runFetch);
+      } else {
+        setTimeout(runFetch, 1000);
+      }
+      
+      await new Promise(resolve => setTimeout(resolve, 2000));
+    }
+  }
+
   loadState();
   bindEvents();
   refreshAll();
+  scheduleAutoCoverFetch();
+
 
   // Enregistrement du Service Worker uniquement en HTTPS ou localhost (évite l'erreur dans file:// / WebView)
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
