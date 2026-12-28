@@ -1,0 +1,20 @@
+{
+  "name": "Manga Collect",
+  "short_name": "MangaCollect",
+  "description": "Gestionnaire de collection manga papier hors ligne avec scan ISBN (BnF / Google Books) et suivi neuf vs occasion.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b0b0f",
+  "theme_color": "#0b0b0f",
+  "lang": "fr",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
