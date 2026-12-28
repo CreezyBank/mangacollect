@@ -1,7 +1,9 @@
-const CACHE_NAME = 'manga-collect-v2.2';
+﻿const CACHE_NAME = 'manga-collect-v2.3';
 const ASSETS = [
   './',
   './index.html',
+  './styles.css',
+  './app.js',
   './manifest.json'
 ];
 
@@ -46,10 +48,13 @@ self.addEventListener('fetch', (event) => {
         caches.match(event.request).then((cached) => {
           if (cached) return cached;
           if (event.request.mode === 'navigate') {
-            return caches.match('./index.html');
+            return caches.match('./index.html',
+  './styles.css',
+  './app.js');
           }
           return Response.error();
         })
       )
   );
 });
+
