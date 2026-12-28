@@ -2,8 +2,7 @@ const CACHE_NAME = 'manga-collect-v2.0';
 const ASSETS = [
   './',
   './index.html',
-  './manifest.json',
-  './icon.svg'
+  './manifest.json'
 ];
 
 self.addEventListener('install', (event) => {
