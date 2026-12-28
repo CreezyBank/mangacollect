@@ -810,6 +810,7 @@
   let activeModalFilter = 'all';
   let addSearchTimer = null;
   let pendingAddRequest = 0;
+  const activeCoverFetches = new Set();
 
   // Scanner state
   let scannerMode = 'add'; // 'add' | 'check'
@@ -1886,6 +1887,339 @@
     };
   }
 
+  /* ================= PER-VOLUME COVERS (GOOGLE BOOKS + OPEN LIBRARY) ================= */
+  function delayMs(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function normalizeMatchText(str) {
+    return String(str || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/['’`´]/g, ' ')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+  }
+
+  function extractVolumeInfoFromTitle(rawTitle) {
+    const base = String(rawTitle || '')
+      .split('/')[0]
+      .split(';')[0]
+      .replace(/\[.*?\]/g, '')
+      .replace(/\(.*?\)/g, '')
+      .trim();
+    const match =
+      base.match(/(?:tome|vol\.?|volume|t\.?|v\.?|#)\s*0*(\d{1,3})\b/i) ||
+      base.match(/[\s\-–—,:]0*(\d{1,3})\s*$/);
+    const parsed = match ? parseInt(match[1], 10) : null;
+    const volumeNumber = (parsed && parsed >= 1 && parsed <= 500) ? parsed : null;
+
+    const seriesTitle = base
+      .replace(/(?:tome|vol\.?|volume|t\.?|v\.?|#)\s*\d+\b/gi, '')
+      .replace(/[\s\-–—]\d+\s*$/, '')
+      .split(':')[0]
+      .split(' - ')[0]
+      .replace(/[\.\,\:\-–—\s]+$/, '')
+      .trim();
+
+    return { base, seriesTitle: seriesTitle || base, volumeNumber };
+  }
+
+  function cleanGoogleBooksCover(imageLinks) {
+    const raw = imageLinks?.thumbnail || imageLinks?.smallThumbnail || '';
+    if (!raw) return '';
+    return safeUrl(
+      raw
+        .replace(/^http:\/\//i, 'https://')
+        .replace(/&edge=curl/gi, '')
+    );
+  }
+
+  function canLoadCoverImage(url, timeoutMs = 4000) {
+    return new Promise((resolve) => {
+      if (!safeUrl(url)) return resolve(false);
+      let settled = false;
+      const img = new Image();
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        img.src = '';
+        resolve(false);
+      }, timeoutMs);
+      img.onload = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(img.naturalWidth > 1 && img.naturalHeight > 1);
+      };
+      img.onerror = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(false);
+      };
+      img.src = url;
+    });
+  }
+
+  function getSeriesQueryTitles(manga) {
+    const raw = [manga.title, manga.searchTitle].filter((t) => typeof t === 'string' && t.trim());
+    const seen = new Set();
+    const result = [];
+    for (const t of raw) {
+      const clean = t.trim();
+      const norm = normalizeMatchText(clean);
+      if (norm && !seen.has(norm)) {
+        seen.add(norm);
+        result.push(clean);
+      }
+    }
+    return result;
+  }
+
+  function matchCandidateVolume(candidateTitle, normQueries, manga) {
+    if (!candidateTitle) return null;
+    const { base, volumeNumber } = extractVolumeInfoFromTitle(candidateTitle);
+    if (!volumeNumber) return null;
+
+    const normFull = normalizeMatchText(base);
+    const editionNorm = normalizeMatchText(manga?.edition || '');
+    const isMultiPack = ['double', 'integrale', 'coffret', 'omnibus'].some((w) => editionNorm.includes(w));
+
+    const blockedTerms = ['artbook', 'databook', 'data book', 'fanbook', 'guidebook', 'character book', 'guide', 'coloring', 'encyclopedia', 'roman', 'light novel', 'bundle', 'box set', 'lot '];
+    if (!isMultiPack) blockedTerms.push('coffret', 'integrale', 'omnibus', '3 in 1', 'edition double');
+
+    const hasBlockedTerm = blockedTerms.some((term) => normFull.includes(term) && !normQueries.some((q) => q.includes(term)));
+    if (hasBlockedTerm) return null;
+
+    const beforeColon = base.split(':')[0];
+    const normSeries = normalizeMatchText(
+      beforeColon
+        .replace(/(?:tome|vol\.?|volume|t\.?|v\.?|#)\s*\d+\b/gi, '')
+        .replace(/[\s\-–—,:]+\d+\s*$/, '')
+        .replace(/[\.\,\:\-–—\s]+$/, '')
+    );
+    const normBeforeColon = normalizeMatchText(beforeColon);
+
+    for (const q of normQueries) {
+      if (normSeries === q) return volumeNumber;
+      if (normBeforeColon === q && base.includes(':')) return volumeNumber;
+    }
+    return null;
+  }
+
+  function isVolumeCoverMissing(vol, manga) {
+    const cur = safeUrl(vol?.cover);
+    return !cur || cur === safeUrl(manga?.cover);
+  }
+
+  function updateFetchCoversButtonState(mangaId) {
+    if (activeModalId !== mangaId) return;
+    const btn = $('mdFetchCovers');
+    if (!btn) return;
+    const busy = activeCoverFetches.has(mangaId);
+    btn.disabled = busy;
+    btn.textContent = busy ? '⏳ Recherche des jaquettes…' : '🖼️ Récupérer les jaquettes des tomes';
+  }
+
+  async function fetchVolumeCoversFromGoogleBooks(manga, queryTitles, normQueries, targetSet, foundMap) {
+    let rateLimited = false;
+
+    const collectItems = (items) => {
+      if (!Array.isArray(items)) return;
+      for (const item of items) {
+        const info = item?.volumeInfo;
+        if (!info?.title) continue;
+        const volNum = matchCandidateVolume(info.title, normQueries, manga);
+        if (!volNum || !targetSet.has(volNum) || foundMap.has(volNum)) continue;
+        const cov = cleanGoogleBooksCover(info.imageLinks);
+        if (cov) foundMap.set(volNum, cov);
+      }
+    };
+
+    // Phase 1 : recherches groupées pour récupérer un maximum de tomes en peu de requêtes
+    const maxPages = Math.min(2, Math.max(1, Math.ceil(targetSet.size / 25)));
+    for (const qTitle of queryTitles) {
+      if (rateLimited || foundMap.size >= targetSet.size) break;
+      const batchQueries = [`intitle:"${qTitle}" tome`, `intitle:"${qTitle}"`];
+      for (const q of batchQueries) {
+        if (rateLimited || foundMap.size >= targetSet.size) break;
+        for (let page = 0; page < maxPages; page++) {
+          if (rateLimited || foundMap.size >= targetSet.size) break;
+          const startIndex = page * 40;
+          try {
+            const url = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(q)}&maxResults=40&startIndex=${startIndex}&printType=books`;
+            const res = await fetch(url);
+            if (res.status === 429) { rateLimited = true; break; }
+            if (!res.ok) break;
+            const data = await res.json();
+            const items = data?.items || [];
+            collectItems(items);
+            if (items.length < 40) break;
+          } catch (_) {
+            break;
+          }
+          await delayMs(120);
+        }
+      }
+    }
+
+    // Phase 2 : recherches ciblées pour les tomes encore manquants (plafonnée pour éviter les 429)
+    if (!rateLimited && foundMap.size < targetSet.size) {
+      const remaining = [...targetSet].filter((n) => !foundMap.has(n)).slice(0, 20);
+      const primaryTitle = queryTitles[0];
+      for (const volNum of remaining) {
+        if (rateLimited) break;
+        try {
+          const q = `intitle:"${primaryTitle}" "${volNum}"`;
+          const url = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(q)}&maxResults=8&printType=books`;
+          const res = await fetch(url);
+          if (res.status === 429) { rateLimited = true; break; }
+          if (res.ok) {
+            const data = await res.json();
+            collectItems(data?.items);
+          }
+        } catch (_) {}
+        await delayMs(180);
+      }
+    }
+  }
+
+  async function pickValidOpenLibraryCover(doc) {
+    const candidates = [];
+    if (doc?.cover_i) {
+      candidates.push(`https://covers.openlibrary.org/b/id/${doc.cover_i}-L.jpg?default=false`);
+    }
+    if (Array.isArray(doc?.isbn)) {
+      const validIsbns = doc.isbn
+        .map((x) => String(x || '').replace(/\D/g, ''))
+        .filter((x) => x.length === 13 || x.length === 10)
+        .slice(0, 3);
+      for (const isbn of validIsbns) {
+        candidates.push(`https://covers.openlibrary.org/b/isbn/${isbn}-L.jpg?default=false`);
+      }
+    }
+    for (const url of candidates) {
+      if (await canLoadCoverImage(url)) return url;
+    }
+    return '';
+  }
+
+  async function fetchVolumeCoversFromOpenLibrary(manga, queryTitles, normQueries, targetSet, foundMap) {
+    if (foundMap.size >= targetSet.size) return;
+
+    const collectDocs = async (docs) => {
+      if (!Array.isArray(docs)) return;
+      for (const doc of docs) {
+        if (foundMap.size >= targetSet.size) break;
+        const volNum = matchCandidateVolume(doc?.title, normQueries, manga);
+        if (!volNum || !targetSet.has(volNum) || foundMap.has(volNum)) continue;
+        const cov = await pickValidOpenLibraryCover(doc);
+        if (cov) foundMap.set(volNum, cov);
+      }
+    };
+
+    // Phase 1 : recherche groupée sur Open Library
+    for (const qTitle of queryTitles) {
+      if (foundMap.size >= targetSet.size) break;
+      try {
+        const url = `https://openlibrary.org/search.json?title=${encodeURIComponent(qTitle)}&limit=50&fields=title,cover_i,isbn`;
+        const res = await fetch(url);
+        if (res.ok) {
+          const data = await res.json();
+          await collectDocs(data?.docs);
+        }
+      } catch (_) {}
+    }
+
+    // Phase 2 : recherche ciblée Open Library pour les tomes restants (plafonnée)
+    const remaining = [...targetSet].filter((n) => !foundMap.has(n)).slice(0, 15);
+    const primaryTitle = queryTitles[0];
+    for (const volNum of remaining) {
+      try {
+        const url = `https://openlibrary.org/search.json?title=${encodeURIComponent(`${primaryTitle} ${volNum}`)}&limit=10&fields=title,cover_i,isbn`;
+        const res = await fetch(url);
+        if (res.ok) {
+          const data = await res.json();
+          await collectDocs(data?.docs);
+        }
+      } catch (_) {}
+      await delayMs(120);
+    }
+  }
+
+  async function fetchVolumeCoversForManga(manga, { force = false, silent = false } = {}) {
+    if (!manga || !manga.id) return { updated: 0, total: 0 };
+    if (activeCoverFetches.has(manga.id)) {
+      if (!silent) showToast('Recherche des jaquettes déjà en cours…', 'info');
+      return { updated: 0, total: 0 };
+    }
+
+    const queryTitles = getSeriesQueryTitles(manga);
+    const normQueries = queryTitles.map(normalizeMatchText).filter(Boolean);
+    if (!queryTitles.length) return { updated: 0, total: 0 };
+
+    const eligibleVols = manga.volumes
+      .filter((v) => (v.number <= manga.totalVolumes || v.owned) && (force || isVolumeCoverMissing(v, manga)))
+      .sort((a, b) => (Number(b.owned) - Number(a.owned)) || (a.number - b.number));
+
+    if (!eligibleVols.length) {
+      if (!silent) showToast('Tous les tomes ont déjà une jaquette dédiée', 'info');
+      return { updated: 0, total: 0 };
+    }
+
+    const targetSet = new Set(eligibleVols.map((v) => v.number));
+    const foundMap = new Map();
+
+    activeCoverFetches.add(manga.id);
+    updateFetchCoversButtonState(manga.id);
+
+    let updatedCount = 0;
+
+    const applyFoundCovers = () => {
+      if (!library.some((m) => m.id === manga.id)) return;
+      let changedNow = 0;
+      for (const [volNum, coverUrl] of foundMap.entries()) {
+        const vol = manga.volumes.find((v) => v.number === volNum);
+        if (!vol) continue;
+        // Ne jamais écraser une jaquette déjà personnalisée (ou ajoutée pendant la requête) sauf option forcée
+        if (!force && !isVolumeCoverMissing(vol, manga)) continue;
+        if (vol.cover === coverUrl) continue;
+        vol.cover = coverUrl;
+        changedNow++;
+        updatedCount++;
+        if (activeModalId === manga.id) replaceVolumeCard(manga, vol);
+      }
+      if (changedNow > 0) {
+        manga.updatedAt = Date.now();
+        saveLibrary();
+      }
+    };
+
+    try {
+      await fetchVolumeCoversFromGoogleBooks(manga, queryTitles, normQueries, targetSet, foundMap);
+      applyFoundCovers();
+
+      if (foundMap.size < targetSet.size && library.some((m) => m.id === manga.id)) {
+        await fetchVolumeCoversFromOpenLibrary(manga, queryTitles, normQueries, targetSet, foundMap);
+        applyFoundCovers();
+      }
+
+      if (updatedCount > 0) {
+        refreshAll();
+        showToast(`${updatedCount} jaquette${updatedCount > 1 ? 's' : ''} mise${updatedCount > 1 ? 's' : ''} à jour sur ${targetSet.size}`, 'success');
+      } else if (!silent) {
+        showToast('Aucune nouvelle jaquette trouvée', 'info');
+      }
+    } finally {
+      activeCoverFetches.delete(manga.id);
+      updateFetchCoversButtonState(manga.id);
+    }
+
+    return { updated: updatedCount, total: targetSet.size };
+  }
+
   function addMangaToLibrary({ id, title, searchTitle, cover, totalVolumes, pubStatus = '', edition = 'Standard', defaultPrice = null, ownVolume = null, volumeCover = '' }) {
     const existing = library.find((m) => m.id === String(id));
     if (existing) {
@@ -1926,6 +2260,8 @@
     refreshAll();
     openMangaModal(manga.id);
     showToast(`${title} ajouté !`, 'success');
+    // Récupération automatique des jaquettes par tome (non bloquant)
+    fetchVolumeCoversForManga(manga, { silent: true }).catch(() => {});
     return manga;
   }
 
@@ -2057,6 +2393,16 @@
   }
 
   function bindVolumeCardEvents(cardEl, manga) {
+    const thumbImg = cardEl.querySelector('.vol-thumb');
+    if (thumbImg) {
+      thumbImg.addEventListener('error', () => {
+        if (thumbImg.dataset.fallbackApplied) return;
+        thumbImg.dataset.fallbackApplied = '1';
+        const fallback = safeUrl(manga.cover) || placeholderCover(manga.title);
+        thumbImg.src = thumbImg.src !== fallback ? fallback : placeholderCover(manga.title);
+      });
+    }
+
     const toggleOwn = cardEl.querySelector('[data-toggle-own]');
     if (toggleOwn) {
       toggleOwn.addEventListener('click', () => {
@@ -2276,6 +2622,7 @@
         <button type="button" class="btn secondary sm" id="mdBatchPaid">€ Prix payé masse</button>
         <button type="button" class="btn sm" id="mdOwnAll">Tout posséder</button>
         <button type="button" class="btn secondary sm" id="mdUnownAll">Tout décocher</button>
+        <button type="button" class="btn secondary sm" id="mdFetchCovers" style="grid-column: 1 / -1;" ${activeCoverFetches.has(manga.id) ? 'disabled' : ''}>${activeCoverFetches.has(manga.id) ? '⏳ Recherche des jaquettes…' : '🖼️ Récupérer les jaquettes des tomes'}</button>
       </div>
 
       <div class="modal-filters" id="mdFilterChips">
@@ -2350,6 +2697,20 @@
     $('mdBatchLotPrice').onclick = () => openBatchLotPriceModal(manga);
     $('mdBatchRetail').onclick = () => openBatchRetailModal(manga);
     $('mdBatchPaid').onclick = () => openBatchPaidModal(manga);
+    $('mdFetchCovers').onclick = () => {
+      const hasMissing = manga.volumes.some((v) => (v.number <= manga.totalVolumes || v.owned) && isVolumeCoverMissing(v, manga));
+      if (hasMissing) {
+        fetchVolumeCoversForManga(manga, { force: false, silent: false });
+      } else {
+        showConfirm(
+          'Rechercher à nouveau ?',
+          'Tous les tomes ont déjà une jaquette dédiée. Veux-tu forcer la recherche et remplacer celles trouvées ?',
+          'Forcer la recherche',
+          () => { fetchVolumeCoversForManga(manga, { force: true, silent: false }); },
+          false
+        );
+      }
+    };
 
     $('mdOwnAll').onclick = () => {
       const prev = JSON.parse(JSON.stringify(manga.volumes));
@@ -2396,9 +2757,20 @@
         <div class="field"><label for="emTitle">Titre</label><input class="input" id="emTitle" value="${escapeHtml(manga.title)}"></div>
         <div class="field"><label for="emCover">URL couverture principale</label><input class="input" id="emCover" value="${escapeHtml(manga.cover || '')}" placeholder="https://..."></div>
         <div class="field"><label for="emNotes">Notes perso</label><textarea class="textarea" id="emNotes" style="min-height:70px;font-family:inherit;" placeholder="Édition limitée, coffret, vendeur...">${escapeHtml(manga.notes || '')}</textarea></div>
+        <button class="btn secondary sm full" id="emForceCovers" style="margin-bottom:8px;">🔄 Re-rechercher toutes les jaquettes (forcé)</button>
         <button class="btn full" id="emSave">Enregistrer</button>
       `);
       $('emClose').onclick = closeDialog;
+      $('emForceCovers').onclick = () => {
+        closeDialog();
+        showConfirm(
+          'Forcer les jaquettes ?',
+          'Les jaquettes déjà personnalisées ou téléchargées seront remplacées si une nouvelle couverture est trouvée.',
+          'Forcer',
+          () => { fetchVolumeCoversForManga(manga, { force: true, silent: false }); },
+          false
+        );
+      };
       $('emSave').onclick = () => {
         const t = $('emTitle').value.trim();
         if (!t) { showToast('Le titre ne peut pas être vide', 'warning'); return; }
@@ -2597,14 +2969,11 @@
       const gRes = await fetch(`https://www.googleapis.com/books/v1/volumes?q=isbn:${clean}`);
       const gData = await gRes.json();
       const info = gData?.items?.[0]?.volumeInfo;
-      if (info?.title) {
-        rawTitle = info.title;
-        const thumb = info.imageLinks?.thumbnail || info.imageLinks?.smallThumbnail || '';
-        if (thumb) foundCover = thumb.replace(/^http:\/\//i, 'https://');
-      }
+      if (info?.title) rawTitle = info.title;
+      if (info?.imageLinks) foundCover = cleanGoogleBooksCover(info.imageLinks);
     } catch (_) {}
 
-    // 2. BnF SRU (très bon sur les éditions françaises)
+    // 2. BnF SRU (très bon sur les éditions françaises, mais ne fournit pas la jaquette)
     if (!rawTitle) {
       try {
         const bnfRes = await fetch(`https://catalogue.bnf.fr/api/SRU?version=1.2&operation=searchRetrieve&query=bib.isbn%20adj%20"${clean}"&recordSchema=dublincore`);
@@ -2615,36 +2984,33 @@
       } catch (_) {}
     }
 
-    // 3. Open Library
-    if (!rawTitle) {
+    // 3. Open Library (même si la BnF a trouvé le titre, pour tenter de récupérer la jaquette)
+    if (!rawTitle || !foundCover) {
       try {
         const olRes = await fetch(`https://openlibrary.org/isbn/${clean}.json`);
         if (olRes.ok) {
           const ol = await olRes.json();
-          if (ol?.title) {
-            rawTitle = ol.title;
-            foundCover = `https://covers.openlibrary.org/b/isbn/${clean}-L.jpg`;
+          if (!rawTitle && ol?.title) rawTitle = ol.title;
+          if (!foundCover) {
+            const olCoverUrl = `https://covers.openlibrary.org/b/isbn/${clean}-L.jpg?default=false`;
+            if (Array.isArray(ol?.covers) && ol.covers.length > 0) {
+              if (await canLoadCoverImage(olCoverUrl)) foundCover = olCoverUrl;
+            }
           }
         }
       } catch (_) {}
+
+      // Fallback direct sur covers.openlibrary.org avec ?default=false si non trouvée via JSON
+      if (!foundCover && rawTitle) {
+        const directOlCover = `https://covers.openlibrary.org/b/isbn/${clean}-L.jpg?default=false`;
+        if (await canLoadCoverImage(directOlCover)) foundCover = directOlCover;
+      }
     }
 
     if (!rawTitle) return null;
 
-    let base = rawTitle.split('/')[0].split(';')[0].replace(/\[.*?\]/g, '').replace(/\(.*?\)/g, '').trim();
-    let volNum = null;
-    const match = base.match(/(?:tome|vol\.?|volume|t\.?|v\.?|#)\s*(\d+)\b/i) || base.match(/[\s\-–—](\d+)\s*$/);
-    if (match) volNum = parseInt(match[1], 10);
-
-    const seriesTitle = base
-      .replace(/(?:tome|vol\.?|volume|t\.?|v\.?|#)\s*\d+\b/gi, '')
-      .replace(/[\s\-–—]\d+\s*$/, '')
-      .split(':')[0]
-      .split(' - ')[0]
-      .replace(/[\.\,\:\-–—\s]+$/, '')
-      .trim();
-
-    return { isbn: clean, rawTitle, seriesTitle: seriesTitle || base, volumeNumber: volNum, cover: foundCover };
+    const { seriesTitle, volumeNumber } = extractVolumeInfoFromTitle(rawTitle);
+    return { isbn: clean, rawTitle, seriesTitle, volumeNumber, cover: foundCover };
   }
 
   function findLibraryMatch(seriesTitle) {
@@ -2703,6 +3069,12 @@
         const vol = match.volumes.find((v) => v.number === info.volumeNumber);
         const alreadyOwned = Boolean(vol && vol.owned);
         if (alreadyOwned) {
+          if (info.cover && (!vol.cover || vol.cover === match.cover)) {
+            vol.cover = info.cover;
+            match.updatedAt = Date.now();
+            saveLibrary();
+            refreshAll();
+          }
           showScanOverlay('owned', '✅', 'DÉJÀ POSSÉDÉ', `${match.title} — Tome ${info.volumeNumber}`, [
             { label: 'Rescanner', cls: 'secondary', onClick: () => { hideScanOverlay(); resumeScannerIfNeeded(); } },
             { label: 'Voir fiche', cls: '', onClick: () => { stopScanner(); openMangaModal(match.id); } }
@@ -2711,7 +3083,7 @@
           if (scannerMode === 'add') {
             const v = ensureVolume(match, info.volumeNumber);
             v.owned = true;
-            if (info.cover && !v.cover) v.cover = info.cover;
+            if (info.cover && (!v.cover || v.cover === match.cover)) v.cover = info.cover;
             match.updatedAt = Date.now();
             saveLibrary();
             refreshAll();
