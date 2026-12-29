@@ -923,111 +923,202 @@
     return null;
   }
 
-  async function runAniListSearch(query) {
-    const reqId = ++pendingAddRequest;
-    const container = $('addSearchResults');
-    container.innerHTML = '<div class="hint" style="padding:10px 4px;">Recherche sur AniList…</div>';
-
-    const graphqlQuery = `
-      query ($search: String) {
-        Page(perPage: 8) {
-          media(search: $search, type: MANGA, sort: SEARCH_MATCH) {
-            id
-            title { userPreferred english romaji }
-            coverImage { medium extraLarge }
-            volumes
-            status
-            format
-          }
-        }
-      }
-    `;
-
-    try {
-      const res = await fetch('https://graphql.anilist.co', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-        body: JSON.stringify({ query: graphqlQuery, variables: { search: query } })
-      });
-      const json = await res.json();
-      if (reqId !== pendingAddRequest) return;
-
-      const mangas = json?.data?.Page?.media || [];
-      if (!mangas.length) {
-        container.innerHTML = `<div class="empty-state" style="margin:6px 0;"><p>Aucun résultat pour « ${escapeHtml(query)} ».</p><button class="btn secondary sm" id="notFoundManualBtn">Ajouter manuellement</button></div>`;
-        $('notFoundManualBtn').onclick = () => openManualAddModal(query);
-        return;
-      }
-
-      // Render immediately in exact AniList order
-      container.innerHTML = '';
-      mangas.forEach((m) => {
-        const id = String(m.id);
-        const title = m.title?.userPreferred || m.title?.english || m.title?.romaji || 'Sans titre';
-        const searchTitle = m.title?.romaji || title;
-        const thumb = safeUrl(m.coverImage?.medium) || safeUrl(m.coverImage?.extraLarge) || placeholderCover(title);
-        const largeCover = safeUrl(m.coverImage?.extraLarge) || thumb;
-        const isOneShot = m.format === 'ONE_SHOT' || m.volumes === 1;
-        const pubStatus = m.format === 'ONE_SHOT' ? 'ONE_SHOT' : (m.status || '');
-        const already = library.some((x) => x.id === id);
-
-        let resolvedTotal = m.volumes || (isOneShot ? 1 : null);
-        const statusLbl = pubStatus === 'RELEASING' ? ' • En cours' : (pubStatus === 'FINISHED' ? ' • Terminé' : '');
-        const totalLabel = resolvedTotal ? (isOneShot && resolvedTotal === 1 ? 'One-shot (1 tome)' : `${resolvedTotal} tomes`) : 'Recherche total…';
-
-        const card = document.createElement('div');
-        card.className = 'manga-card';
-        card.innerHTML = `
-          <div class="manga-card-top" style="align-items:center;">
-            <img src="${escapeHtml(thumb)}" class="cover" style="width:54px;height:80px;" alt="" loading="lazy">
-            <div class="manga-info" style="gap:4px;">
-              <span class="manga-title">${escapeHtml(title)}</span>
-              <span class="hint num js-total">${escapeHtml(totalLabel + statusLbl)}</span>
-            </div>
-            <div>
-              ${already
-                ? `<button class="btn secondary xs" data-open>Ouvrir</button>`
-                : `<button class="btn xs" data-add>Ajouter</button>`}
-            </div>
-          </div>
-        `;
-
-        card.addEventListener('click', () => {
-          openSearchPreview({ id, title, searchTitle, cover: largeCover, totalVolumes: resolvedTotal || 1, pubStatus, isOneShot });
-        });
-
-        const openBtn = card.querySelector('[data-open]');
-        if (openBtn) openBtn.addEventListener('click', (e) => { e.stopPropagation(); openMangaModal(id); });
-
-        const addBtn = card.querySelector('[data-add]');
-        if (addBtn) {
-          addBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            addMangaToLibrary({ id, title, searchTitle, cover: largeCover, totalVolumes: resolvedTotal || 1, pubStatus });
-          });
-        }
-
-        container.appendChild(card);
-
-        // Fallback Kitsu asynchrone sans jamais réordonner
-        if (!resolvedTotal) {
-          getExactVolumeCount(null, searchTitle || title).then((cnt) => {
-            if (reqId !== pendingAddRequest) return;
-            resolvedTotal = cnt || 1;
-            const totalEl = card.querySelector('.js-total');
-            if (totalEl) {
-              totalEl.textContent = (cnt ? (cnt === 1 ? '1 tome' : `${cnt} tomes`) : 'Nb tomes inconnu') + statusLbl;
-            }
-          });
-        }
-      });
-    } catch (_) {
-      if (reqId !== pendingAddRequest) return;
-      container.innerHTML = `<div class="empty-state" style="margin:6px 0;"><p>Erreur réseau (hors ligne ?). Tu peux ajouter le manga manuellement.</p><button class="btn secondary sm" id="errManualBtn">Ajouter manuellement</button></div>`;
-      $('errManualBtn').onclick = () => openManualAddModal(query);
+    /* ================= ADD / SEARCH (ANILIST + GOOGLE BOOKS FR EN PARALLÈLE) ================= */
+  function detectEditionFromTitle(rawTitle) {
+    const t = String(rawTitle || '').toLowerCase();
+    const map = [
+      ['prestige', 'Prestige'],
+      ['perfect', 'Perfect'],
+      ['deluxe', 'Deluxe'],
+      ['collector', 'Collector'],
+      ['intégrale', 'Intégrale'],
+      ['integrale', 'Intégrale'],
+      ['grace field', 'Collector'],
+      ['double', 'Double'],
+      ['coffret', 'Coffret'],
+      ['grand format', 'Grand format']
+    ];
+    for (const [needle, label] of map) {
+      if (t.includes(needle)) return label;
     }
+    return 'Standard';
   }
 
+    async function runAniListSearch(query) {
+    const reqId = ++pendingAddRequest;
+    const container = $('addSearchResults');
+    container.innerHTML = '<div class="hint" style="padding:10px 4px;">Recherche des éditions FR…</div>';
+
+    let data;
+    try {
+      const res = await fetch(`http://localhost:3001/api/search?q=${encodeURIComponent(query)}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      data = await res.json();
+    } catch (err) {
+      if (reqId !== pendingAddRequest) return;
+      container.innerHTML = `<div class="hint" style="padding:10px 4px;color:#f87171;">Backend inaccessible sur http://localhost:3001 (vérifie qu'il est bien lancé).</div>`;
+      return;
+    }
+
+    if (reqId !== pendingAddRequest) return;
+
+    // Compatible avec le reste de ta fonction (mangas + frResults)
+    const mangas = (data.series || []).map((s) => ({
+      id: Number(s.id) || s.id,
+      title: { userPreferred: s.title, english: s.title, romaji: s.title },
+      coverImage: { medium: s.cover, extraLarge: s.cover },
+      volumes: s.totalVolumes,
+      status: s.status,
+      format: 'MANGA'
+    }));
+
+    const frResults = (data.editions || []).map((ed) => {
+      const firstVol = ed.volumes?.[0] || {};
+      const isbn13 = firstVol.isbn13 || '';
+      const isSpecial = ed.edition && ed.edition !== 'Standard';
+      return {
+        id: ed.id,
+        title: ed.seriesTitle,
+        displayTitle: isSpecial ? `${ed.seriesTitle} — ${ed.edition}` : ed.seriesTitle,
+        searchTitle: ed.seriesTitle,
+        cover: ed.cover || firstVol.cover || '',
+        edition: ed.edition || 'Standard',
+        publisher: ed.publisher || '',
+        isbn13,
+        ownVolume: firstVol.number || null,
+        isSpecial
+      };
+    });
+
+
+    // Trier : éditions spéciales FR en premier
+    frResults.sort((a, b) => Number(b.isSpecial) - Number(a.isSpecial));
+
+    if (!mangas.length && !frResults.length) {
+      container.innerHTML = `<div class="empty-state" style="margin:6px 0;"><p>Aucun résultat pour « ${escapeHtml(query)} ».</p><button class="btn secondary sm" id="notFoundManualBtn">Ajouter manuellement</button></div>`;
+      $('notFoundManualBtn').onclick = () => openManualAddModal(query);
+      return;
+    }
+
+    container.innerHTML = '';
+
+    // 1. Résultats Google Books FR (Éditions françaises / spéciales)
+    frResults.slice(0, 5).forEach((fr) => {
+      const thumb = fr.cover || placeholderCover(fr.title);
+      const already = library.some((x) => x.id === fr.id || (normalizeMatchText(x.title) === normalizeMatchText(fr.title) && x.edition === fr.edition));
+      const badgeLabel = fr.publisher ? `Édition FR • ${fr.publisher}` : 'Édition FR';
+
+      const card = document.createElement('div');
+      card.className = 'manga-card';
+      card.innerHTML = `
+        <div class="manga-card-top" style="align-items:center;">
+          <img src="${escapeHtml(thumb)}" class="cover" style="width:54px;height:80px;" alt="" loading="lazy">
+          <div class="manga-info" style="gap:4px;">
+            <span class="manga-title">${escapeHtml(fr.displayTitle)}</span>
+            <div class="badges-row">
+              <span class="badge releasing">${escapeHtml(badgeLabel)}</span>
+              ${fr.edition !== 'Standard' ? `<span class="badge edition">${escapeHtml(fr.edition)}</span>` : ''}
+            </div>
+            <span class="hint num">${fr.isbn13 ? `ISBN : ${escapeHtml(fr.isbn13)}` : 'Édition française détectée'}</span>
+          </div>
+          <div>
+            ${already
+              ? `<button class="btn secondary xs" data-open>Ouvrir</button>`
+              : `<button class="btn xs" data-add>Ajouter</button>`}
+          </div>
+        </div>
+      `;
+
+      const openBtn = card.querySelector('[data-open]');
+      if (openBtn) {
+        openBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const match = library.find((x) => x.id === fr.id || (normalizeMatchText(x.title) === normalizeMatchText(fr.title) && x.edition === fr.edition));
+          if (match) openMangaModal(match.id);
+        });
+      }
+
+      const addBtn = card.querySelector('[data-add]');
+      if (addBtn) {
+        addBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          addMangaToLibrary({
+            id: fr.id,
+            title: fr.title,
+            searchTitle: fr.searchTitle,
+            cover: fr.cover,
+            totalVolumes: fr.ownVolume || 1,
+            edition: fr.edition,
+            ownVolume: fr.ownVolume,
+            volumeCover: fr.cover
+          });
+        });
+      }
+
+      container.appendChild(card);
+    });
+
+    // 2. Résultats AniList (comportement d'origine conservé)
+    mangas.forEach((m) => {
+      const id = String(m.id);
+      const title = m.title?.userPreferred || m.title?.english || m.title?.romaji || 'Sans titre';
+      const searchTitle = m.title?.romaji || title;
+      const thumb = safeUrl(m.coverImage?.medium) || safeUrl(m.coverImage?.extraLarge) || placeholderCover(title);
+      const largeCover = safeUrl(m.coverImage?.extraLarge) || thumb;
+      const isOneShot = m.format === 'ONE_SHOT' || m.volumes === 1;
+      const pubStatus = m.format === 'ONE_SHOT' ? 'ONE_SHOT' : (m.status || '');
+      const already = library.some((x) => x.id === id);
+
+      let resolvedTotal = m.volumes || (isOneShot ? 1 : null);
+      const statusLbl = pubStatus === 'RELEASING' ? ' • En cours' : (pubStatus === 'FINISHED' ? ' • Terminé' : '');
+      const totalLabel = resolvedTotal ? (isOneShot && resolvedTotal === 1 ? 'One-shot (1 tome)' : `${resolvedTotal} tomes`) : 'Recherche total…';
+
+      const card = document.createElement('div');
+      card.className = 'manga-card';
+      card.innerHTML = `
+        <div class="manga-card-top" style="align-items:center;">
+          <img src="${escapeHtml(thumb)}" class="cover" style="width:54px;height:80px;" alt="" loading="lazy">
+          <div class="manga-info" style="gap:4px;">
+            <span class="manga-title">${escapeHtml(title)}</span>
+            <span class="hint num js-total">${escapeHtml(totalLabel + statusLbl)}</span>
+          </div>
+          <div>
+            ${already
+              ? `<button class="btn secondary xs" data-open>Ouvrir</button>`
+              : `<button class="btn xs" data-add>Ajouter</button>`}
+          </div>
+        </div>
+      `;
+
+      card.addEventListener('click', () => {
+        openSearchPreview({ id, title, searchTitle, cover: largeCover, totalVolumes: resolvedTotal || 1, pubStatus, isOneShot });
+      });
+
+      const openBtn = card.querySelector('[data-open]');
+      if (openBtn) openBtn.addEventListener('click', (e) => { e.stopPropagation(); openMangaModal(id); });
+
+      const addBtn = card.querySelector('[data-add]');
+      if (addBtn) {
+        addBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          addMangaToLibrary({ id, title, searchTitle, cover: largeCover, totalVolumes: resolvedTotal || 1, pubStatus });
+        });
+      }
+
+      container.appendChild(card);
+
+      if (!resolvedTotal) {
+        getExactVolumeCount(null, searchTitle || title).then((cnt) => {
+          if (reqId !== pendingAddRequest) return;
+          resolvedTotal = cnt || 1;
+          const totalEl = card.querySelector('.js-total');
+          if (totalEl) {
+            totalEl.textContent = (cnt ? (cnt === 1 ? '1 tome' : `${cnt} tomes`) : 'Nb tomes inconnu') + statusLbl;
+          }
+        });
+      }
+    });
+  }
   function openSearchPreview(info) {
     const exists = library.some((m) => m.id === info.id);
     const statusText = info.pubStatus === 'RELEASING' ? 'En cours' : info.pubStatus === 'FINISHED' ? 'Terminé' : info.pubStatus === 'ONE_SHOT' ? 'One-shot' : '—';
@@ -1151,10 +1242,13 @@
     );
   }
 
-  function googleBooksApiUrl(params) {
-    const apiKey = typeof settings?.googleBooksApiKey === 'string' ? settings.googleBooksApiKey.trim() : '';
+    function googleBooksApiUrl(params) {
+    const apiKey = (typeof settings?.googleBooksApiKey === 'string' && settings.googleBooksApiKey.trim())
+      ? settings.googleBooksApiKey.trim()
+      : 'AIzaSyBnuEGIgaW8yDw0PrF-Lu4rZnKOJx8qPGg';
     return `https://www.googleapis.com/books/v1/volumes?${params}${apiKey ? `&key=${encodeURIComponent(apiKey)}` : ''}`;
   }
+
 
   function canLoadCoverImage(url, timeoutMs = 4000) {
     return new Promise((resolve) => {
