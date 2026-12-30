@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-<meta name="theme-color" content="#0b0b0f" id="metaThemeColor">
+<meta name="theme-color" content="#07070b" id="metaThemeColor">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -14,6 +14,34 @@
 </head>
 <body>
 
+<!-- ========== AUTH GATE (SI NON CONNECTÉ) ========== -->
+<div id="authGate" class="auth-gate hidden" role="dialog" aria-modal="true" aria-labelledby="authGateTitle">
+  <div class="auth-gate-card">
+    <div class="auth-gate-head">
+      <span class="brand-dot"></span>
+      <h2 id="authGateTitle">Connexion requise</h2>
+    </div>
+    <p class="hint" style="margin:0;">Connecte-toi pour synchroniser ta collection et accéder à MangaCollect.</p>
+    <div class="field">
+      <label for="gateBackendUrl">URL Backend</label>
+      <input type="url" class="input" id="gateBackendUrl" placeholder="http://localhost:3001">
+    </div>
+    <div class="field">
+      <label for="gateEmail">Email</label>
+      <input type="email" class="input" id="gateEmail" placeholder="nom@exemple.com" autocomplete="email">
+    </div>
+    <div class="field">
+      <label for="gatePassword">Mot de passe</label>
+      <input type="password" class="input" id="gatePassword" placeholder="••••••••" autocomplete="current-password">
+    </div>
+    <div class="flex-row">
+      <button class="btn sm" style="flex:1;" id="btnGateLogin">Connexion</button>
+      <button class="btn secondary sm" style="flex:1;" id="btnGateSignup">Créer un compte</button>
+    </div>
+    <button class="btn ghost sm full" id="btnGateOffline">Continuer en local (hors ligne)</button>
+  </div>
+</div>
+
 <!-- ========== TAB 1 : COLLECTION ========== -->
 <div id="tab-library" class="tab-content active">
   <header class="topbar">
@@ -23,7 +51,7 @@
     </div>
     <div class="topbar-actions">
       <button class="icon-btn" id="btnViewToggle" title="Vue Liste / Grille" aria-label="Changer de vue"></button>
-      <button class="icon-btn accent" id="btnQuickScanCheck" title="Scan vérif ISBN" aria-label="Scanner un code-barres">
+      <button class="icon-btn accent" id="btnQuickScanCheck" title="Scan ISBN" aria-label="Scanner un code-barres">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/></svg>
       </button>
     </div>
@@ -66,7 +94,7 @@
     <button class="chip green-active" data-filter="complete">Complets</button>
     <button class="chip blue-active" data-filter="releasing">En cours</button>
     <button class="chip" data-filter="unread">À lire</button>
-    <button class="chip" data-filter="sealed">Scellés</button>
+    <button class="chip green-active" data-filter="read">Lus</button>
     <button class="chip purple-active" data-filter="lent">Prêtés</button>
   </div>
 
@@ -90,7 +118,7 @@
 <div id="tab-wishlist" class="tab-content">
   <header class="topbar">
     <div class="topbar-title">
-      <span class="brand-dot" style="background:var(--amber);box-shadow:0 0 10px rgba(255,184,77,.65)"></span>
+      <span class="brand-dot" style="background:var(--amber);box-shadow:0 0 12px rgba(255,190,85,.65)"></span>
       <h1>Liste d'achats</h1>
     </div>
     <div class="topbar-actions">
@@ -115,7 +143,7 @@
       <div class="flex-row" style="margin-top:10px;">
         <div class="field" style="flex:1;">
           <label for="wishTargetPrice">Prix cible occasion / tome (€)</label>
-          <input type="text" inputmode="decimal" class="input" id="wishTargetPrice" placeholder="Ex : 3,50">
+          <input type="text" inputmode="decimal" class="input" id="wishTargetPrice" placeholder="3,50">
         </div>
       </div>
     </div>
@@ -124,7 +152,7 @@
   <div class="section-tight">
     <details class="card" id="lotCalcDetails">
       <summary style="cursor:pointer;font-weight:800;font-size:.9rem;list-style:none;display:flex;align-items:center;justify-content:space-between;">
-        <span>🧮 Calculateur de lot (Vinted / Brocante)</span>
+        <span>Calculateur de lot</span>
         <span class="c-muted" style="font-size:.78rem;">Ouvrir ▾</span>
       </summary>
       <div style="margin-top:12px;display:flex;flex-direction:column;gap:9px;">
@@ -134,12 +162,12 @@
         </div>
         <div class="flex-row">
           <div class="field" style="flex:1;">
-            <label for="lotVolumesInput">Tomes du lot</label>
-            <input type="text" class="input" id="lotVolumesInput" placeholder="Ex: 7-14 ou 1,2,9,10">
+            <label for="lotVolumesInput">Tomes</label>
+            <input type="text" class="input" id="lotVolumesInput" placeholder="7-14 ou 1,2,9,10">
           </div>
           <div class="field" style="width:115px;">
-            <label for="lotPriceInput">Prix du lot (€)</label>
-            <input type="text" inputmode="decimal" class="input" id="lotPriceInput" placeholder="Ex: 20">
+            <label for="lotPriceInput">Prix (€)</label>
+            <input type="text" inputmode="decimal" class="input" id="lotPriceInput" placeholder="20">
           </div>
         </div>
         <div id="lotCalcOutput"></div>
@@ -156,7 +184,7 @@
 <div id="tab-add" class="tab-content">
   <header class="topbar">
     <div class="topbar-title">
-      <span class="brand-dot" style="background:var(--green);box-shadow:0 0 10px rgba(61,220,132,.65)"></span>
+      <span class="brand-dot" style="background:var(--green);box-shadow:0 0 12px rgba(46,229,157,.65)"></span>
       <h1>Ajouter un Manga</h1>
     </div>
     <div class="topbar-actions">
@@ -167,18 +195,15 @@
   <div class="section" style="display:flex;flex-direction:column;gap:10px;">
     <button class="btn green full" id="btnScanAdd">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/></svg>
-      Scan Express ISBN (Ajouter)
+      Scan Express ISBN
     </button>
-    <div class="flex-row">
-      <button class="btn secondary sm" style="flex:1;" id="btnScanCheckAddTab">🔍 Vérifier un ISBN</button>
-      <button class="btn secondary sm" style="flex:1;" id="btnManualIsbn">⌨️ Saisir un ISBN</button>
-    </div>
+    <button class="btn secondary sm full" id="btnManualIsbn">ISBN (scan / saisie)</button>
   </div>
 
   <div class="section-tight">
     <div class="search-wrap">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-      <input type="text" class="input" id="addSearchInput" placeholder="Rechercher sur AniList (ex: Berserk, Naruto)...">
+      <input type="text" class="input" id="addSearchInput" placeholder="Rechercher une série (ex: Berserk, Naruto)...">
       <button class="search-clear" id="addSearchClear" aria-label="Effacer">✕</button>
     </div>
   </div>
@@ -186,27 +211,30 @@
   <div class="search-results" id="addSearchResults"></div>
 </div>
 
-<!-- ========== TAB 4 : STATS & SAUVEGARDE ========== -->
+<!-- ========== TAB 4 : STATS ========== -->
 <div id="tab-stats" class="tab-content">
   <header class="topbar">
     <div class="topbar-title">
-      <span class="brand-dot" style="background:var(--blue);box-shadow:0 0 10px rgba(108,180,255,.65)"></span>
-      <h1>Stats & Sauvegarde</h1>
+      <span class="brand-dot" style="background:var(--blue);box-shadow:0 0 12px rgba(92,179,255,.65)"></span>
+      <h1>Stats</h1>
     </div>
   </header>
 
-  <div class="section" style="display:flex;flex-direction:column;gap:12px;">
-    <div class="card">
-      <div class="card-title">Bilan de la collection</div>
-      <div class="stats-grid" id="statsTiles"></div>
-      <div style="margin-top:12px;">
+  <div class="section stats-layout">
+    <div class="card stats-span-full">
+      <div class="card-title">Bilan global</div>
+      <div class="stats-grid stats-grid-4" id="statsTiles"></div>
+      <div style="margin-top:14px;">
         <div class="bar-stack" id="statsStackBar"></div>
         <div class="bar-legend" id="statsLegend"></div>
       </div>
     </div>
 
     <div class="card" id="statsChartCard">
-      <div class="card-title">Valeur neuf vs Payé (séries)</div>
+      <div class="card-title">
+        <span>Top 5 investissement</span>
+        <button type="button" class="btn ghost xs" id="btnStatsSeeAll">Collection →</button>
+      </div>
       <div id="statsSeriesChart"></div>
     </div>
 
@@ -214,32 +242,24 @@
       <div class="card-title">Tomes prêtés</div>
       <div id="statsLoansList" style="display:flex;flex-direction:column;gap:7px;"></div>
     </div>
+  </div>
+</div>
 
-    <div class="card">
-      <div class="card-title">
-        <span>Sauvegarde & Import</span>
-        <span class="c-muted num" id="lastBackupLabel" style="text-transform:none;font-size:.7rem;"></span>
-      </div>
-      <div class="action-grid">
-        <button class="btn secondary sm" id="btnExportJson">📥 Télécharger JSON</button>
-        <button class="btn secondary sm" id="btnShareJson">📤 Partager JSON</button>
-        <button class="btn secondary sm" id="btnCopyJson">📋 Copier JSON</button>
-        <button class="btn secondary sm" id="btnExportCsv">📊 Export CSV</button>
-      </div>
-      <div class="divider" style="margin:10px 0;"></div>
-      <div class="action-grid">
-        <button class="btn sm" id="btnImportFile">📂 Importer fichier</button>
-        <button class="btn secondary sm" id="btnImportPaste">📝 Coller JSON</button>
-      </div>
-      <input type="file" id="importFileInput" accept=".json,application/json,text/plain" class="hidden">
-      <p class="hint" style="margin:8px 0 0;">Compatible 100 % avec tes sauvegardes v1. À l'import tu choisis entre <strong>Fusionner</strong> et <strong>Remplacer</strong>.</p>
+<!-- ========== TAB 5 : COMPTE & RÉGLAGES ========== -->
+<div id="tab-account" class="tab-content">
+  <header class="topbar">
+    <div class="topbar-title">
+      <span class="brand-dot" style="background:var(--purple);box-shadow:0 0 12px rgba(192,132,252,.65)"></span>
+      <h1>Compte &amp; Réglages</h1>
     </div>
+  </header>
 
+  <div class="section account-layout">
     <div class="card" id="authCard">
-      <div class="card-title">Compte &amp; Synchronisation</div>
-      <div class="field" style="margin-bottom:8px;">
-        <label for="backendUrlInput">URL Backend API</label>
-        <input type="url" class="input" id="backendUrlInput" placeholder="https://ton-api.exemple.com">
+      <div class="card-title">Compte &amp; Synchro</div>
+      <div class="field" style="margin-bottom:10px;">
+        <label for="backendUrlInput">URL Backend</label>
+        <input type="url" class="input" id="backendUrlInput" placeholder="http://localhost:3001">
       </div>
       <div id="authLoggedOutFields" style="display:flex;flex-direction:column;gap:8px;">
         <div class="field">
@@ -262,12 +282,26 @@
     </div>
 
     <div class="card">
+      <div class="card-title">
+        <span>Sauvegarde &amp; Import</span>
+        <span class="c-muted num" id="lastBackupLabel" style="text-transform:none;font-size:.7rem;"></span>
+      </div>
+      <div class="action-grid">
+        <button class="btn secondary sm" id="btnExportJson">Exporter JSON</button>
+        <button class="btn secondary sm" id="btnCopyJson">Copier JSON</button>
+        <button class="btn secondary sm" id="btnExportCsv">Export CSV</button>
+        <button class="btn sm" id="btnImportFile">Importer JSON</button>
+      </div>
+      <div style="margin-top:8px;">
+        <button class="btn secondary sm full" id="btnImportPaste">Coller JSON (fusion auto)</button>
+      </div>
+      <input type="file" id="importFileInput" accept=".json,application/json,text/plain" class="hidden">
+    </div>
+
+    <div class="card account-span-full">
       <div class="card-title">Réglages</div>
       <div class="switch-row">
-        <div class="switch-info">
-          <strong>Thème AMOLED noir pur</strong>
-          <span>Fond #000000 idéal pour écran OLED</span>
-        </div>
+        <strong>Thème AMOLED</strong>
         <label class="switch">
           <input type="checkbox" id="toggleAmoled">
           <span class="slider"></span>
@@ -275,29 +309,18 @@
       </div>
       <div class="divider"></div>
       <div class="switch-row">
-        <div class="switch-info">
-          <strong>Prix neuf par défaut (€)</strong>
-          <span>Utilisé pour chaque nouvelle série ajoutée</span>
-        </div>
-        <input type="text" inputmode="decimal" class="input num" id="globalDefaultPrice" style="width:86px;text-align:center;min-height:36px;padding:6px;">
-      </div>
-      <div class="divider"></div>
-      <div class="field" style="padding:6px 0;">
-        <label for="googleBooksApiKey">Clé API Google Books (optionnel)</label>
-        <input type="password" class="input" id="googleBooksApiKey" placeholder="AIza… (évite le HTTP 429 en fallback)" autocomplete="off" style="min-height:36px;padding:6px 9px;font-size:.82rem;">
-        <span class="hint">Stockée uniquement localement sur ton appareil (localStorage). Utilisée seulement en fallback si renseignée.</span>
+        <strong>Prix neuf par défaut (€)</strong>
+        <input type="text" inputmode="decimal" class="input num" id="globalDefaultPrice" style="width:92px;text-align:center;min-height:36px;padding:6px;">
       </div>
       <div class="divider"></div>
       <div style="padding-top:6px;">
-        <button class="btn danger sm full" id="btnResetAll">🗑️ Réinitialiser toute la bibliothèque</button>
+        <button class="btn danger sm full" id="btnResetAll">Réinitialiser la bibliothèque</button>
       </div>
     </div>
-
-    <p class="hint" style="text-align:center;margin:2px 0;">Manga Collect v2 • 100 % local • AniList + Kitsu + Apple Books + MangaDex + Google Books + BnF + Open Library</p>
   </div>
 </div>
 
-<!-- ========== BOTTOM NAV ========== -->
+<!-- ========== BOTTOM NAV / DESKTOP RAIL ========== -->
 <nav class="bottom-nav">
   <button class="nav-btn active" data-tab="library">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
@@ -316,6 +339,10 @@
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
     <span>Stats</span>
   </button>
+  <button class="nav-btn" data-tab="account">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/></svg>
+    <span>Compte</span>
+  </button>
 </nav>
 
 <!-- ========== MANGA DETAIL MODAL ========== -->
@@ -330,9 +357,9 @@
 
 <!-- ========== FULLSCREEN SCANNER ========== -->
 <div id="scannerModal">
-  <div style="width:100%;max-width:440px;display:flex;align-items:center;justify-content:space-between;">
+  <div style="width:100%;max-width:480px;display:flex;align-items:center;justify-content:space-between;">
     <strong id="scannerTitle" style="color:#fff;font-size:1rem;">Scan ISBN</strong>
-    <button class="btn secondary sm" id="btnScannerTorch" style="display:none;">🔦 Torche</button>
+    <button class="btn secondary sm" id="btnScannerTorch" style="display:none;">Torche</button>
   </div>
   <div class="scanner-stage">
     <video id="scannerVideo" autoplay playsinline muted></video>
@@ -346,9 +373,9 @@
     </div>
   </div>
   <div class="scan-controls">
-    <p id="scannerHint" style="color:#cfcfd8;text-align:center;font-size:0.84rem;margin:0;">Pointe la caméra vers le code-barres 978... au dos du manga.</p>
+    <p id="scannerHint" style="color:#cfcfd8;text-align:center;font-size:0.84rem;margin:0;">Aligne le code-barres 978... au centre.</p>
     <div class="flex-row">
-      <button class="btn secondary sm" style="flex:1;" id="btnScannerManual">⌨️ Saisir ISBN</button>
+      <button class="btn secondary sm" style="flex:1;" id="btnScannerManual">Saisir ISBN</button>
       <button class="btn sm" style="flex:1;" id="btnScannerClose">Fermer</button>
     </div>
   </div>

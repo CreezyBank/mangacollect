@@ -20,12 +20,12 @@
     sortBy: 'recent',
     filter: 'all',
     targetOccazPrice: '',
-    googleBooksApiKey: '',
     backendUrl: DEFAULT_BACKEND_URL,
     lastBackup: null
   };
 
   let authSession = null;
+  let offlineBypass = false;
   let syncTimer = null;
   let isSyncing = false;
 
@@ -164,6 +164,7 @@
 
   function saveAuthSession(session) {
     authSession = session || null;
+    if (authSession) offlineBypass = false;
     try {
       if (authSession) localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(authSession));
       else localStorage.removeItem(AUTH_STORAGE_KEY);
@@ -178,9 +179,12 @@
     if ($('authUserLabel')) {
       $('authUserLabel').textContent = loggedIn ? `Connecté : ${authSession.user?.email || 'Compte'}` : '';
     }
-    if ($('backendUrlInput')) {
-      $('backendUrlInput').value = getBackendUrl();
-    }
+    if ($('backendUrlInput')) $('backendUrlInput').value = getBackendUrl();
+    if ($('gateBackendUrl')) $('gateBackendUrl').value = getBackendUrl();
+
+    const locked = !loggedIn && !offlineBypass;
+    $('authGate')?.classList.toggle('hidden', !locked);
+    document.body.classList.toggle('auth-locked', locked);
   }
 
   async function refreshSessionIfNeeded() {
@@ -293,7 +297,9 @@
         : (Array.isArray(data.collection) ? data.collection : null);
 
       if (remoteLib) {
-        library = remoteLib.map((m) => normalizeManga(m, false));
+        const normalizedRemote = remoteLib.map((m) => normalizeManga(m, false));
+        const { mergedLibrary } = mergeLibrariesAntiDuplicate(library, normalizedRemote);
+        library = mergedLibrary;
         isSyncing = false;
         updatedCount = await syncCatalogCoversForLibrary({ silent: true, force: true }).catch(() => 0);
         try { localStorage.setItem(STORAGE_KEY_V2, JSON.stringify(library)); } catch (_) {}
@@ -461,6 +467,8 @@
   }
 
   /* ================= STORAGE ================= */
+  const VALID_FILTERS = ['all', 'incomplete', 'complete', 'releasing', 'unread', 'lent'];
+
   function loadState() {
     try {
       const savedSettings = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
@@ -468,6 +476,10 @@
         settings = { ...settings, ...savedSettings };
       }
     } catch (_) {}
+
+    if (!VALID_FILTERS.includes(settings.filter)) {
+      settings.filter = 'all';
+    }
 
     let loaded = null;
     let fromV1 = false;
@@ -488,7 +500,7 @@
       showToast('Erreur lecture stockage local', 'error');
     }
 
-    library = (loaded || []).map((m) => normalizeManga(m, fromV1));
+    library = mergeLibrariesAntiDuplicate([], loaded || []).mergedLibrary;
     if (fromV1 && library.length > 0) {
       saveLibrary();
       showToast(`Collection v1 migrée (${library.length} séries)`, 'success');
@@ -514,11 +526,11 @@
   function applySettingsUI() {
     document.body.classList.toggle('amoled', Boolean(settings.amoled));
     const metaTheme = $('metaThemeColor');
-    if (metaTheme) metaTheme.setAttribute('content', settings.amoled ? '#000000' : '#0b0b0f');
+    if (metaTheme) metaTheme.setAttribute('content', settings.amoled ? '#000000' : '#07070b');
     $('toggleAmoled').checked = Boolean(settings.amoled);
     $('globalDefaultPrice').value = formatPriceInput(settings.defaultPrice);
-    if ($('googleBooksApiKey')) $('googleBooksApiKey').value = settings.googleBooksApiKey || '';
     if ($('backendUrlInput')) $('backendUrlInput').value = getBackendUrl();
+    if ($('gateBackendUrl')) $('gateBackendUrl').value = getBackendUrl();
     $('libSort').value = settings.sortBy || 'recent';
     $('wishTargetPrice').value = settings.targetOccazPrice || '';
     updateViewToggleIcon();
@@ -602,6 +614,7 @@
     window.scrollTo({ top: 0, behavior: 'instant' });
     if (name === 'wishlist') renderWishlist();
     if (name === 'stats') renderStats();
+    if (name === 'account') updateAuthUI();
   }
 
   function refreshAll() {
@@ -624,7 +637,7 @@
     const qRaw = $('libSearch').value.trim();
     const q = qRaw.toLowerCase();
     const qDigits = qRaw.replace(/\D/g, '');
-    const filter = settings.filter || 'all';
+    const filter = VALID_FILTERS.includes(settings.filter) ? settings.filter : 'all';
     let items = library.map((manga) => ({ manga, stats: getMangaStats(manga) }));
 
     if (q) {
@@ -640,7 +653,6 @@
     else if (filter === 'complete') items = items.filter(({ stats }) => stats.isComplete);
     else if (filter === 'releasing') items = items.filter(({ manga }) => manga.pubStatus === 'RELEASING');
     else if (filter === 'unread') items = items.filter(({ stats }) => stats.ownedCount > stats.readCount);
-    else if (filter === 'sealed') items = items.filter(({ stats }) => stats.sealedCount > 0);
     else if (filter === 'lent') items = items.filter(({ stats }) => stats.lentCount > 0);
 
     const sort = settings.sortBy || 'recent';
@@ -711,7 +723,7 @@
         <div class="empty-state">
           <div class="big-emoji">📚</div>
           <h3>Ta bibliothèque est vide</h3>
-          <p>Connecte-toi dans Stats pour synchroniser ton compte, ajoute un manga ou importe un JSON.</p>
+          <p>Connecte-toi dans Compte pour synchroniser ton compte, ajoute un manga ou importe un JSON.</p>
           <div class="flex-row" style="justify-content:center;flex-wrap:wrap;">
             <button class="btn sm" id="emptyAddBtn">➕ Ajouter un manga</button>
             <button class="btn secondary sm" id="emptyImportBtn">📂 Importer JSON</button>
@@ -1015,23 +1027,21 @@
 
     $('statsTiles').innerHTML = `
       <div class="stat-tile"><span class="lbl">Séries / Tomes</span><span class="val num">${library.length} / ${owned}</span><span class="sub num">${missing} manquant${missing > 1 ? 's' : ''}</span></div>
-      <div class="stat-tile"><span class="lbl">Progression lecture</span><span class="val c-green num">${readPct}%</span><span class="sub num">${read} lus • ${sealed} scellé${sealed > 1 ? 's' : ''}</span></div>
+      <div class="stat-tile"><span class="lbl">Progression lecture</span><span class="val c-green num">${readPct}%</span><span class="sub num">${read} lus • ${lent} prêté${lent > 1 ? 's' : ''}</span></div>
       <div class="stat-tile"><span class="lbl">Prix moyen payé</span><span class="val num">${avgPaid !== null ? formatEuro(avgPaid) : '—'}</span><span class="sub num">${avgRetail !== null ? `Neuf moy. ${formatEuro(avgRetail)}` : 'Aucun prix saisi'}</span></div>
       <div class="stat-tile"><span class="lbl">Économie globale</span><span class="val num ${savings >= 0 ? 'c-green' : 'c-red'}">${pricedCount > 0 ? (savings >= 0 ? '-' : '+') + formatEuro(Math.abs(savings)) : '—'}</span><span class="sub num">${pricedCount > 0 ? `${savings >= 0 ? '-' : '+'}${pct}% (${pricedCount} chiffrés)` : `Valeur neuf ${formatEuro(retailAll)}`}</span></div>
     `;
 
     const totalPool = Math.max(1, owned + missing);
-    const unread = Math.max(0, owned - read - sealed);
+    const unread = Math.max(0, owned - read);
     $('statsStackBar').innerHTML = `
       <div style="width:${(read / totalPool) * 100}%;background:var(--green);"></div>
-      <div style="width:${(sealed / totalPool) * 100}%;background:var(--blue);"></div>
       <div style="width:${(unread / totalPool) * 100}%;background:var(--accent);"></div>
       <div style="width:${(missing / totalPool) * 100}%;background:var(--surface-3);"></div>
     `;
     $('statsLegend').innerHTML = `
       <span><i style="background:var(--green)"></i>Lus (${read})</span>
-      <span><i style="background:var(--blue)"></i>Scellés (${sealed})</span>
-      <span><i style="background:var(--accent)"></i>Possédés non lus (${unread})</span>
+      <span><i style="background:var(--accent)"></i>À lire (${unread})</span>
       <span><i style="background:var(--surface-3)"></i>Manquants (${missing})</span>
     `;
 
@@ -1039,7 +1049,7 @@
       .map((m) => ({ m, s: getMangaStats(m) }))
       .filter(({ s }) => s.ownedCount > 0)
       .sort((a, b) => b.s.retailAllOwned - a.s.retailAllOwned)
-      .slice(0, 8);
+      .slice(0, 5);
     const maxRetail = chartData.length ? Math.max(...chartData.map((x) => Math.max(x.s.retailAllOwned, x.s.paidSum)), 1) : 1;
     $('statsChartCard').classList.toggle('hidden', chartData.length === 0);
     $('statsSeriesChart').innerHTML = chartData.map(({ m, s }) => `
@@ -1084,7 +1094,7 @@
     if (!cleanIsbn || !file) return;
     const token = await refreshSessionIfNeeded();
     if (!token) {
-      showToast('Connecte-toi dans Stats pour envoyer une proposition', 'warning');
+      showToast('Connecte-toi dans Compte pour envoyer une proposition', 'warning');
       return;
     }
 
@@ -1236,7 +1246,11 @@
           searchTitle: fr.searchTitle,
           cover: fr.cover,
           totalVolumes: fr.totalVolumes,
-          edition: fr.edition
+          edition: fr.edition,
+          ownVolume: fr.ownVolume,
+          volumeCover: fr.cover,
+          volumeIsbn13: fr.isbn13,
+          coverLocked: fr.coverLocked
         });
       });
 
@@ -1291,11 +1305,30 @@
       </div>
       ${exists
         ? `<button class="btn secondary full" id="pvOpen">Ouvrir dans ma collection</button>`
-        : `<button class="btn full" id="pvAdd">➕ Ajouter à ma collection</button>`}
+        : `
+          <div class="field"><label for="pvStatus">État à l'ajout</label>
+            <select class="select" id="pvStatus">
+              <option value="unread">À lire</option>
+              <option value="read">Lu</option>
+              <option value="lent">Prêté</option>
+            </select>
+          </div>
+          <div class="field hidden" id="pvLentWrap"><label for="pvLentTo">Prêté à</label><input class="input" id="pvLentTo" placeholder="Prénom ou nom"></div>
+          <button class="btn full" id="pvAdd">➕ Ajouter à ma collection</button>
+        `}
     `);
     $('pvClose').onclick = closeDialog;
-    if (exists) $('pvOpen').onclick = () => { closeDialog(); openMangaModal(existing.id); };
-    else $('pvAdd').onclick = () => { closeDialog(); addMangaToLibrary(info); };
+    if (exists) {
+      $('pvOpen').onclick = () => { closeDialog(); openMangaModal(existing.id); };
+    } else {
+      $('pvStatus').onchange = () => $('pvLentWrap').classList.toggle('hidden', $('pvStatus').value !== 'lent');
+      $('pvAdd').onclick = () => {
+        const initialStatus = $('pvStatus').value;
+        const lentTo = initialStatus === 'lent' ? $('pvLentTo').value.trim() : '';
+        closeDialog();
+        addMangaToLibrary({ ...info, initialStatus, lentTo });
+      };
+    }
   }
 
   function openManualAddModal(prefillTitle = '') {
@@ -1313,17 +1346,28 @@
         <div class="field" style="flex:1;"><label for="manIsbn">ISBN-13 (optionnel)</label><input class="input num" id="manIsbn" inputmode="numeric" placeholder="978..."></div>
         <div class="field" style="flex:1;"><label for="manPrice">Prix neuf (€)</label><input class="input num" id="manPrice" inputmode="decimal" value="${escapeHtml(formatPriceInput(settings.defaultPrice))}"></div>
       </div>
-      <div class="field"><label for="manStatus">Statut</label>
-        <select class="select" id="manStatus">
-          <option value="RELEASING">En cours</option>
-          <option value="FINISHED">Terminé</option>
-          <option value="ONE_SHOT">One-shot</option>
-        </select>
+      <div class="flex-row">
+        <div class="field" style="flex:1;"><label for="manStatus">Statut série</label>
+          <select class="select" id="manStatus">
+            <option value="RELEASING">En cours</option>
+            <option value="FINISHED">Terminé</option>
+            <option value="ONE_SHOT">One-shot</option>
+          </select>
+        </div>
+        <div class="field" style="flex:1;"><label for="manInitStatus">État du tome</label>
+          <select class="select" id="manInitStatus">
+            <option value="unread">À lire</option>
+            <option value="read">Lu</option>
+            <option value="lent">Prêté</option>
+          </select>
+        </div>
       </div>
+      <div class="field hidden" id="manLentWrap"><label for="manLentTo">Prêté à</label><input class="input" id="manLentTo" placeholder="Prénom ou nom"></div>
       <div class="field"><label for="manCover">URL couverture (optionnel)</label><input class="input" id="manCover" placeholder="https://..."></div>
       <button class="btn full" id="manSubmit">Ajouter le tome</button>
     `);
     $('manClose').onclick = closeDialog;
+    $('manInitStatus').onchange = () => $('manLentWrap').classList.toggle('hidden', $('manInitStatus').value !== 'lent');
     $('manSubmit').onclick = () => {
       const title = $('manTitle').value.trim();
       if (!title) { showToast('Indique un titre', 'warning'); return; }
@@ -1333,6 +1377,8 @@
       const isbn13 = $('manIsbn').value.replace(/\D/g, '');
       const edition = $('manEdition').value;
       const pubStatus = $('manStatus').value;
+      const initialStatus = $('manInitStatus').value;
+      const lentTo = initialStatus === 'lent' ? $('manLentTo').value.trim() : '';
 
       closeDialog();
       addMangaToLibrary({
@@ -1347,7 +1393,9 @@
         ownVolume: volNum,
         volumeCover: cover,
         volumeIsbn13: isbn13,
-        coverLocked: Boolean(isbn13 && cover)
+        coverLocked: Boolean(isbn13 && cover),
+        initialStatus,
+        lentTo
       });
     };
   }
@@ -1488,6 +1536,17 @@
     }
   }
 
+  function applyInitialVolStatus(vol, initialStatus, lentTo) {
+    vol.owned = true;
+    if (initialStatus === 'read') {
+      vol.read = true;
+    } else if (initialStatus === 'lent') {
+      vol.lentTo = lentTo || 'Prêté';
+    } else {
+      vol.read = false;
+    }
+  }
+
   function addMangaToLibrary({
     id,
     title,
@@ -1500,7 +1559,9 @@
     ownVolume = null,
     volumeCover = '',
     volumeIsbn13 = '',
-    coverLocked = false
+    coverLocked = false,
+    initialStatus = 'unread',
+    lentTo = ''
   }) {
     const cleanTitle = String(title || 'Sans titre').trim() || 'Sans titre';
     const cleanEdition = edition || 'Standard';
@@ -1509,7 +1570,7 @@
     if (existing) {
       if (ownVolume) {
         const v = ensureVolume(existing, ownVolume);
-        v.owned = true;
+        applyInitialVolStatus(v, initialStatus, lentTo);
         if (volumeIsbn13 && !v.isbn13) v.isbn13 = String(volumeIsbn13).replace(/\D/g, '');
         if (safeUrl(volumeCover)) {
           v.cover = safeUrl(volumeCover);
@@ -1547,7 +1608,7 @@
 
     if (ownVolume) {
       const v = ensureVolume(manga, ownVolume);
-      v.owned = true;
+      applyInitialVolStatus(v, initialStatus, lentTo);
       if (volumeIsbn13) v.isbn13 = String(volumeIsbn13).replace(/\D/g, '');
       const vCov = safeUrl(volumeCover) || safeUrl(cover);
       if (vCov) {
@@ -1624,8 +1685,7 @@
     const badges = vol.owned
       ? [
           '<span class="badge complete">Possédé</span>',
-          vol.read ? '<span class="badge releasing">Lu</span>' : '',
-          vol.sealed ? '<span class="badge edition">Scellé</span>' : '',
+          vol.read ? '<span class="badge releasing">Lu</span>' : '<span class="badge unpriced">À lire</span>',
           vol.coverLocked ? '<span class="badge complete">🔒 ISBN</span>' : '',
           vol.pendingCoverReview ? '<span class="badge edition">⏳ En attente admin</span>' : '',
           vol.lentTo ? `<span class="badge lent">Prêté : ${escapeHtml(vol.lentTo)}</span>` : ''
@@ -1654,8 +1714,8 @@
           <div class="vol-details">
             <div class="vol-flags">
               <div class="vol-flag-group">
+                <button type="button" class="chip ${!vol.read ? 'active' : ''}" style="min-height:28px;padding:3px 9px;font-size:.72rem;" data-set-unread="${vol.number}">À lire</button>
                 <button type="button" class="chip ${vol.read ? 'green-active active' : ''}" style="min-height:28px;padding:3px 9px;font-size:.72rem;" data-toggle-read="${vol.number}">✓ Lu</button>
-                <button type="button" class="chip ${vol.sealed ? 'blue-active active' : ''}" style="min-height:28px;padding:3px 9px;font-size:.72rem;" data-toggle-sealed="${vol.number}">🔒 Scellé</button>
                 <button type="button" class="chip ${vol.lentTo ? 'purple-active active' : ''}" style="min-height:28px;padding:3px 9px;font-size:.72rem;" data-edit-lent="${vol.number}">🤝 ${vol.lentTo ? escapeHtml(vol.lentTo) : 'Prêter'}</button>
               </div>
               ${isLocked ? '' : `<button type="button" class="icon-btn" style="width:28px;height:28px;font-size:.78rem;" data-toggle-extra="${vol.number}">🖼️</button>`}
@@ -1696,20 +1756,20 @@
       updateModalHeaderStats(manga);
       refreshAll();
     });
-    const tRead = cardEl.querySelector('[data-toggle-read]');
-    if (tRead) tRead.addEventListener('click', () => {
-      const vol = ensureVolume(manga, parseInt(tRead.dataset.toggleRead, 10));
-      vol.read = !vol.read;
+    const setUnreadBtn = cardEl.querySelector('[data-set-unread]');
+    if (setUnreadBtn) setUnreadBtn.addEventListener('click', () => {
+      const vol = ensureVolume(manga, parseInt(setUnreadBtn.dataset.setUnread, 10));
+      vol.read = false;
       manga.updatedAt = Date.now();
       saveLibrary();
       replaceVolumeCard(manga, vol);
       updateModalHeaderStats(manga);
       refreshAll();
     });
-    const tSealed = cardEl.querySelector('[data-toggle-sealed]');
-    if (tSealed) tSealed.addEventListener('click', () => {
-      const vol = ensureVolume(manga, parseInt(tSealed.dataset.toggleSealed, 10));
-      vol.sealed = !vol.sealed;
+    const tRead = cardEl.querySelector('[data-toggle-read]');
+    if (tRead) tRead.addEventListener('click', () => {
+      const vol = ensureVolume(manga, parseInt(tRead.dataset.toggleRead, 10));
+      vol.read = !vol.read;
       manga.updatedAt = Date.now();
       saveLibrary();
       replaceVolumeCard(manga, vol);
@@ -1783,7 +1843,6 @@
     if (activeModalFilter === 'owned') vols = vols.filter((v) => v.owned);
     else if (activeModalFilter === 'missing') vols = vols.filter((v) => !v.owned);
     else if (activeModalFilter === 'unread') vols = vols.filter((v) => v.owned && !v.read);
-    else if (activeModalFilter === 'sealed') vols = vols.filter((v) => v.owned && v.sealed);
     else if (activeModalFilter === 'lent') vols = vols.filter((v) => v.owned && v.lentTo);
     listEl.innerHTML = vols.map((v) => buildVolumeCardHtml(manga, v)).join('');
     listEl.querySelectorAll('[data-vol-card]').forEach((card) => bindVolumeCardEvents(card, manga));
@@ -1874,7 +1933,7 @@
         const reason = $('rpReason').value;
         const comment = $('rpComment').value.trim();
         const token = await refreshSessionIfNeeded();
-        if (!token) { showToast('Connecte-toi dans Stats pour signaler', 'warning'); return; }
+        if (!token) { showToast('Connecte-toi dans Compte pour signaler', 'warning'); return; }
         if (isbn13.length < 13) { showToast('ISBN-13 invalide', 'warning'); return; }
         try {
           const res = await fetch(`${getBackendUrl()}/api/reports`, {
@@ -1894,10 +1953,16 @@
     $('mdDeleteSeries').onclick = () => {
       const idx = library.findIndex((m) => m.id === manga.id);
       if (idx === -1) return;
+      const snapshot = JSON.parse(JSON.stringify(manga));
       library.splice(idx, 1);
       saveLibrary();
       closeMangaModal();
       refreshAll();
+      showToast(`« ${snapshot.title} » supprimée`, 'info', () => {
+        library.splice(Math.min(idx, library.length), 0, snapshot);
+        saveLibrary();
+        refreshAll();
+      });
     };
   }
 
@@ -1921,18 +1986,39 @@
         const seriesTitle = v.seriesTitle || v.title || 'Sans titre';
         const volNum = Number(v.number) || 1;
         const coverUrl = safeUrl(v.coverUrl);
-        addMangaToLibrary({
-          id: `ed_${v.editionId || v.isbn13}`,
-          title: seriesTitle,
-          searchTitle: seriesTitle,
-          cover: '',
-          totalVolumes: volNum,
-          edition: v.edition || 'Standard',
-          ownVolume: volNum,
-          volumeCover: coverUrl,
-          volumeIsbn13: v.isbn13,
-          coverLocked: Boolean(v.coverLocked) || Boolean(coverUrl)
-        });
+        openDialog(`
+          <div class="modal-header"><h3 class="modal-title">${escapeHtml(seriesTitle)} — T.${volNum}</h3><button class="icon-btn" id="scClose" style="width:32px;height:32px;">✕</button></div>
+          <div class="field"><label for="scStatus">État à l'ajout</label>
+            <select class="select" id="scStatus">
+              <option value="unread">À lire</option>
+              <option value="read">Lu</option>
+              <option value="lent">Prêté</option>
+            </select>
+          </div>
+          <div class="field hidden" id="scLentWrap"><label for="scLentTo">Prêté à</label><input class="input" id="scLentTo" placeholder="Prénom ou nom"></div>
+          <button class="btn full" id="scAdd">Ajouter</button>
+        `);
+        $('scClose').onclick = closeDialog;
+        $('scStatus').onchange = () => $('scLentWrap').classList.toggle('hidden', $('scStatus').value !== 'lent');
+        $('scAdd').onclick = () => {
+          const initialStatus = $('scStatus').value;
+          const lentTo = initialStatus === 'lent' ? $('scLentTo').value.trim() : '';
+          closeDialog();
+          addMangaToLibrary({
+            id: `ed_${v.editionId || v.isbn13}`,
+            title: seriesTitle,
+            searchTitle: seriesTitle,
+            cover: '',
+            totalVolumes: volNum,
+            edition: v.edition || 'Standard',
+            ownVolume: volNum,
+            volumeCover: coverUrl,
+            volumeIsbn13: v.isbn13,
+            coverLocked: Boolean(v.coverLocked) || Boolean(coverUrl),
+            initialStatus,
+            lentTo
+          });
+        };
         return;
       }
 
@@ -2178,16 +2264,18 @@
     $('btnViewToggle').onclick = () => { settings.viewMode = settings.viewMode === 'grid' ? 'list' : 'grid'; saveSettings(); updateViewToggleIcon(); renderLibrary(); };
     $('btnQuickScanCheck').onclick = () => startScanner('check');
     $('btnScanAdd').onclick = () => startScanner('add');
-    $('btnScanCheckAddTab').onclick = () => startScanner('check');
     $('btnManualIsbn').onclick = () => openManualIsbnModal('add');
     $('btnManualAdd').onclick = () => openManualAddModal('');
     $('btnScannerClose').onclick = stopScanner;
     $('btnScannerManual').onclick = () => { const m = scannerMode; stopScanner(); openManualIsbnModal(m); };
+    $('btnStatsSeeAll')?.addEventListener('click', () => switchTab('library'));
     $('libSearch').addEventListener('input', () => { $('libSearchClear').classList.toggle('visible', $('libSearch').value.length > 0); renderLibrary(); });
     $('libSearchClear').onclick = () => { $('libSearch').value = ''; $('libSearchClear').classList.remove('visible'); renderLibrary(); };
     document.querySelectorAll('#libFilterChips .chip').forEach((chip) => chip.addEventListener('click', () => {
-      settings.filter = chip.dataset.filter; saveSettings();
-      document.querySelectorAll('#libFilterChips .chip').forEach((c) => c.classList.toggle('active', c === chip));
+      const nextFilter = VALID_FILTERS.includes(chip.dataset.filter) ? chip.dataset.filter : 'all';
+      settings.filter = nextFilter;
+      saveSettings();
+      document.querySelectorAll('#libFilterChips .chip').forEach((c) => c.classList.toggle('active', c.dataset.filter === nextFilter));
       renderLibrary();
     }));
     $('libSort').onchange = () => { settings.sortBy = $('libSort').value; saveSettings(); renderLibrary(); };
@@ -2206,7 +2294,6 @@
     };
     ['lotSeries', 'lotVolumesInput', 'lotPriceInput'].forEach((id) => { $(id).addEventListener('input', updateLotCalc); $(id).addEventListener('change', updateLotCalc); });
     $('btnExportJson').onclick = exportJsonFile;
-    $('btnShareJson').onclick = shareJson;
     $('btnCopyJson').onclick = shareJson;
     $('btnExportCsv').onclick = exportCsv;
     $('btnImportPaste').onclick = openPasteImportModal;
@@ -2251,10 +2338,47 @@
       };
     }
 
+    $('gateBackendUrl')?.addEventListener('change', () => {
+      settings.backendUrl = $('gateBackendUrl').value.trim().replace(/\/+$/, '') || DEFAULT_BACKEND_URL;
+      saveSettings();
+      updateAuthUI();
+    });
+    $('btnGateLogin')?.addEventListener('click', async () => {
+      const email = $('gateEmail').value.trim();
+      const password = $('gatePassword').value;
+      if (!email || !password) { showToast('Email et mot de passe requis', 'warning'); return; }
+      try {
+        offlineBypass = false;
+        await signInWithEmail(email, password);
+        updateAuthUI();
+      } catch (e) { showToast(e.message, 'error'); }
+    });
+    $('btnGateSignup')?.addEventListener('click', async () => {
+      const email = $('gateEmail').value.trim();
+      const password = $('gatePassword').value;
+      if (!email || !password) { showToast('Email et mot de passe requis', 'warning'); return; }
+      try {
+        offlineBypass = false;
+        await signUpWithEmail(email, password);
+        updateAuthUI();
+      } catch (e) { showToast(e.message, 'error'); }
+    });
+    $('btnGateOffline')?.addEventListener('click', () => {
+      offlineBypass = true;
+      updateAuthUI();
+      showToast('Mode local activé', 'info');
+    });
+
     $('toggleAmoled').onchange = () => { settings.amoled = $('toggleAmoled').checked; saveSettings(); applySettingsUI(); };
     $('globalDefaultPrice').onchange = () => { const p = parseDecimal($('globalDefaultPrice').value); if (p !== null) { settings.defaultPrice = p; saveSettings(); } };
-    $('googleBooksApiKey').onchange = () => { settings.googleBooksApiKey = $('googleBooksApiKey').value.trim(); saveSettings(); };
-    $('btnResetAll').onclick = () => showConfirm('Réinitialiser ?', 'Tout effacer ?', 'Effacer', () => { library = []; saveLibrary(); refreshAll(); }, true);
+    $('btnResetAll').onclick = () => showConfirm('Réinitialiser ?', 'Tout effacer ?', 'Effacer', () => {
+      library = [];
+      settings.lastBackup = null;
+      saveSettings();
+      saveLibrary();
+      updateBackupLabel();
+      refreshAll();
+    }, true);
     $('mangaModal').addEventListener('click', (e) => { if (e.target === $('mangaModal')) closeMangaModal(); });
     $('dialogModal').addEventListener('click', (e) => { if (e.target === $('dialogModal')) closeDialog(); });
   }
