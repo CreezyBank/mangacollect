@@ -2047,15 +2047,128 @@
     $('piParse').onclick = () => processImportedJsonText($('piText').value);
   }
 
+  function getMangaMergeKey(manga) {
+    const volumes = Array.isArray(manga?.volumes) ? manga.volumes : [];
+    const firstIsbn = volumes
+      .map((v) => String(v?.isbn13 || '').replace(/\D/g, ''))
+      .find((isbn) => isbn.length >= 10);
+    if (firstIsbn) return `isbn:${firstIsbn}`;
+
+    const normTitle = normalizeMatchText(manga?.title || '');
+    const normEdition = normalizeMatchText(manga?.edition || 'Standard');
+    return `series:${normTitle}|${normEdition}`;
+  }
+
+  function mergeVolumeData(baseVol, incomingVol, basePrice) {
+    const a = normalizeVolume(baseVol, basePrice, '', false);
+    const b = normalizeVolume(incomingVol, basePrice, '', false);
+
+    const hasPaidA = a.paidPrice !== null && a.paidPrice !== undefined && Number.isFinite(a.paidPrice);
+    const hasPaidB = b.paidPrice !== null && b.paidPrice !== undefined && Number.isFinite(b.paidPrice);
+
+    return {
+      ...a,
+      isbn13: a.isbn13 || b.isbn13 || '',
+      owned: Boolean(a.owned || b.owned),
+      read: Boolean(a.read || b.read),
+      sealed: Boolean(a.sealed || b.sealed),
+      lentTo: a.lentTo || b.lentTo || '',
+      cover: (a.coverLocked ? a.cover : (b.cover || a.cover)) || '',
+      coverLocked: Boolean(a.coverLocked || b.coverLocked),
+      pendingCoverReview: Boolean(a.pendingCoverReview && !a.coverLocked) || Boolean(b.pendingCoverReview && !b.coverLocked),
+      retailPrice: Number.isFinite(a.retailPrice) ? a.retailPrice : b.retailPrice,
+      paidPrice: hasPaidA ? a.paidPrice : (hasPaidB ? b.paidPrice : null),
+      paidPriceExplicit: Boolean(a.paidPriceExplicit || b.paidPriceExplicit)
+    };
+  }
+
+  function mergeMangaSeries(existingManga, incomingManga) {
+    const basePrice = parseDecimal(existingManga.defaultPrice) ?? parseDecimal(incomingManga.defaultPrice) ?? settings.defaultPrice;
+    const volMap = new Map();
+
+    (existingManga.volumes || []).forEach((v) => {
+      volMap.set(v.number, normalizeVolume(v, basePrice, existingManga.cover, false));
+    });
+
+    (incomingManga.volumes || []).forEach((v) => {
+      const num = Math.max(1, parseInt(v?.number, 10) || 1);
+      const existingVol = volMap.get(num);
+      volMap.set(num, existingVol ? mergeVolumeData(existingVol, v, basePrice) : normalizeVolume(v, basePrice, incomingManga.cover, false));
+    });
+
+    const maxVolNum = volMap.size ? Math.max(...volMap.keys()) : 1;
+    const totalVolumes = Math.max(1, existingManga.totalVolumes || 1, incomingManga.totalVolumes || 1, maxVolNum);
+
+    return normalizeManga({
+      ...existingManga,
+      title: existingManga.title || incomingManga.title,
+      searchTitle: existingManga.searchTitle || incomingManga.searchTitle,
+      cover: safeUrl(existingManga.cover) || safeUrl(incomingManga.cover) || '',
+      totalVolumes,
+      defaultPrice: basePrice,
+      edition: existingManga.edition || incomingManga.edition || 'Standard',
+      pubStatus: existingManga.pubStatus || incomingManga.pubStatus || '',
+      notes: existingManga.notes || incomingManga.notes || '',
+      addedAt: Math.min(existingManga.addedAt || Date.now(), incomingManga.addedAt || Date.now()),
+      updatedAt: Date.now(),
+      volumes: [...volMap.values()].sort((a, b) => a.number - b.number)
+    }, false);
+  }
+
+  function mergeLibrariesAntiDuplicate(currentLib, importedRawList) {
+    const mergedMap = new Map();
+    const order = [];
+    let addedSeries = 0;
+    let mergedSeries = 0;
+
+    (currentLib || []).forEach((raw) => {
+      const normalized = normalizeManga(raw, false);
+      const key = getMangaMergeKey(normalized);
+      if (mergedMap.has(key)) {
+        mergedMap.set(key, mergeMangaSeries(mergedMap.get(key), normalized));
+      } else {
+        mergedMap.set(key, normalized);
+        order.push(key);
+      }
+    });
+
+    (importedRawList || []).forEach((raw) => {
+      const normalized = normalizeManga(raw, false);
+      const key = getMangaMergeKey(normalized);
+      if (mergedMap.has(key)) {
+        mergedMap.set(key, mergeMangaSeries(mergedMap.get(key), normalized));
+        mergedSeries++;
+      } else {
+        mergedMap.set(key, normalized);
+        order.push(key);
+        addedSeries++;
+      }
+    });
+
+    return {
+      mergedLibrary: order.map((k) => mergedMap.get(k)),
+      addedSeries,
+      mergedSeries
+    };
+  }
+
   function processImportedJsonText(text) {
     try {
       const parsed = JSON.parse(String(text || '').trim());
-      if (!Array.isArray(parsed)) return;
-      library = parsed.map((m) => normalizeManga(m, false));
+      const rawList = Array.isArray(parsed)
+        ? parsed
+        : (Array.isArray(parsed?.library) ? parsed.library : null);
+      if (!rawList) {
+        showToast('JSON invalide : tableau attendu', 'error');
+        return;
+      }
+
+      const { mergedLibrary, addedSeries, mergedSeries } = mergeLibrariesAntiDuplicate(library, rawList);
+      library = mergedLibrary;
       saveLibrary();
       closeDialog();
       refreshAll();
-      showToast('Import réussi', 'success');
+      showToast(`Import fusionné : +${addedSeries} série(s), ${mergedSeries} fusionnée(s)`, 'success');
     } catch (_) { showToast('JSON invalide', 'error'); }
   }
 
