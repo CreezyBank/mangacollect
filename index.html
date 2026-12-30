@@ -234,6 +234,32 @@
       <p class="hint" style="margin:8px 0 0;">Compatible 100 % avec tes sauvegardes v1. À l'import tu choisis entre <strong>Fusionner</strong> et <strong>Remplacer</strong>.</p>
     </div>
 
+    <div class="card" id="authCard">
+      <div class="card-title">Compte &amp; Synchronisation</div>
+      <div class="field" style="margin-bottom:8px;">
+        <label for="backendUrlInput">URL Backend API</label>
+        <input type="url" class="input" id="backendUrlInput" placeholder="https://ton-api.exemple.com">
+      </div>
+      <div id="authLoggedOutFields" style="display:flex;flex-direction:column;gap:8px;">
+        <div class="field">
+          <label for="authEmail">Email</label>
+          <input type="email" class="input" id="authEmail" placeholder="nom@exemple.com" autocomplete="email">
+        </div>
+        <div class="field">
+          <label for="authPassword">Mot de passe</label>
+          <input type="password" class="input" id="authPassword" placeholder="••••••••" autocomplete="current-password">
+        </div>
+        <div class="flex-row">
+          <button class="btn sm" style="flex:1;" id="btnAuthLogin">Connexion</button>
+          <button class="btn secondary sm" style="flex:1;" id="btnAuthSignup">Créer un compte</button>
+        </div>
+      </div>
+      <div id="authLoggedInBar" class="hidden" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <span class="hint num" id="authUserLabel" style="color:var(--green);font-weight:700;">Connecté</span>
+        <button class="btn secondary sm" id="btnAuthLogout">Déconnexion</button>
+      </div>
+    </div>
+
     <div class="card">
       <div class="card-title">Réglages</div>
       <div class="switch-row">
@@ -333,5 +359,3 @@
 <script src="app.js"></script>
 </body>
 </html>
-
-
