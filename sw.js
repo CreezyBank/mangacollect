@@ -1,7 +1,9 @@
-const CACHE_NAME = 'manga-collect-v2.0';
+﻿const CACHE_NAME = 'manga-collect-v2.6';
 const ASSETS = [
   './',
   './index.html',
+  './styles.css',
+  './app.js',
   './manifest.json'
 ];
 
